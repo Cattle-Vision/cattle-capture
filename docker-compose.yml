@@ -1,14 +1,49 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: cattle-capture-postgres
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-cattle_capture}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-cattle_capture}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    stop_grace_period: 30s
+    restart: unless-stopped
+
   web:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cattle-capture-web
     ports:
       - "3000:3000"
     volumes:
       - ./storage/uploads:/app/storage/uploads
-      - ./prisma:/app/prisma
     environment:
-      DATABASE_URL: file:./dev.db
       NODE_ENV: production
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
       AUTH_TRUST_HOST: "true"
-      AUTH_SECRET: ${AUTH_SECRET:-change-me-in-production}
+      AUTH_SECRET: ${AUTH_SECRET:-cattle-capture-super-secret-jwt-key-2026-docker}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@cattlecapture.com}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
+      ADMIN_NAME: ${ADMIN_NAME:-Administrador CattleCapture}
+      DATA_POSTGRES_PRISMA_URL: ${DATA_POSTGRES_PRISMA_URL:-postgresql://postgres:postgres@postgres:5432/cattle_capture?schema=public}
+      DATA_POSTGRES_URL_NON_POOLING: ${DATA_POSTGRES_URL_NON_POOLING:-postgresql://postgres:postgres@postgres:5432/cattle_capture?schema=public}
+      BLOB_STORE_ID: ${BLOB_STORE_ID:-}
+      BLOB_READ_WRITE_TOKEN: ${BLOB_READ_WRITE_TOKEN:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
     restart: unless-stopped
+
+volumes:
+  postgres_data:
