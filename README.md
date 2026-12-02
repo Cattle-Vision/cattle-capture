@@ -86,15 +86,17 @@ Baseado em [`.env.example`](.env.example):
 
 | Variável | Obrigatória | Padrão / Exemplo | Descrição |
 |---|---|---|---|
-| `DATA_POSTGRES_PRISMA_URL` | **Sim** | `postgresql://...?schema=public` | String de conexão PostgreSQL principal (com pooler em produção) |
-| `DATA_POSTGRES_URL_NON_POOLING` | **Sim** | `postgresql://...?schema=public` | Conexão PostgreSQL direta para `prisma migrate deploy` |
+| `DATA_POSTGRES_PRISMA_URL` | **Sim (Local/Vercel)** | `postgresql://...?schema=public` | String de conexão PostgreSQL principal (no Docker é resolvida automaticamente para `@postgres:5432`) |
+| `DATA_POSTGRES_URL_NON_POOLING` | **Sim (Local/Vercel)** | `postgresql://...?schema=public` | Conexão PostgreSQL direta para `prisma migrate deploy` |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Não | `postgres` / `postgres` / `cattle_capture` | Credenciais do banco PostgreSQL dentro do Docker Compose (`postgres:5432`, volume `postgres_data`) |
 | `AUTH_SECRET` | **Sim** | string hex/aleatória >= 32 chars | Chave secreta usada pelo NextAuth v5 para assinar sessões JWT |
 | `AUTH_TRUST_HOST` | **Sim** | `true` | Obrigatório atrás de Docker, proxy reverso ou Vercel |
 | `ADMIN_EMAIL` | **Sim** | `admin@cattlecapture.com` | E-mail do administrador padrão |
 | `ADMIN_PASSWORD` | **Sim** | senha forte em produção | Senha do administrador padrão |
 | `ADMIN_NAME` | Não | `Administrador CattleCapture` | Nome exibido do usuário administrador |
+| `STORAGE_MODE` | Não | `local` (Docker) | Com `local`, salva fotos em `/app/storage/uploads` (volume Docker `capture_storage`), ignorando Vercel Blob |
 | `BLOB_STORE_ID` | Não | `store_...` | ID da Vercel Blob Store |
-| `BLOB_READ_WRITE_TOKEN` | Recomendada | token Vercel Blob | Salva fotos no Vercel Blob (quando vazio, usa fallback em Data URI no PostgreSQL) |
+| `BLOB_READ_WRITE_TOKEN` | Recomendada (Vercel) | token Vercel Blob | Na Vercel, salva fotos no Vercel Blob (quando vazio, usa Data URI no PostgreSQL) |
 
 ---
 
@@ -116,15 +118,15 @@ npm run dev                   # Inicia Next.js dev HTTPS local
 
 ### Opção A: Produção via Docker
 
-> O [`.dockerignore`](.dockerignore) libera todos os modelos `.onnx`, e o [`docker-compose.yml`](docker-compose.yml) sobe `web` (`3000`) + `postgres:16-alpine` (`5433` no host) com `healthcheck`.
+> O [`.dockerignore`](.dockerignore) libera todos os modelos `.onnx`, e o [`docker-compose.yml`](docker-compose.yml) sobe `web` (`3000`) + `postgres:16-alpine` (`5433` no host) usando **volumes gerenciados pelo Docker** para o banco (`postgres_data`) e para as imagens enviadas (`capture_storage:/app/storage` com `STORAGE_MODE=local`). Mesmo que o `.env` local possua `localhost:5432` para dev, o Compose conecta automaticamente no container `@postgres:5432` (a menos que `DOCKER_DATABASE_URL` seja definida).
 
-1. Crie um `.env` na pasta `cattle-capture` definindo `AUTH_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` e (opcionalmente) `BLOB_READ_WRITE_TOKEN`.
+1. Crie um `.env` na pasta `cattle-capture` definindo `AUTH_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` e mantendo `STORAGE_MODE=local`.
 2. Construa e inicie os containers:
    ```bash
    cd cattle-capture
    docker compose up -d --build
    ```
-   O container executa `npx prisma migrate deploy && npm run start` escutando em `0.0.0.0:3000`.
+   O container aguarda o `postgres` saudável, executa `npx prisma migrate deploy && npm run start` e escuta em `0.0.0.0:3000`.
 3. Opcionalmente execute o seed: `docker exec -it cattle-capture-web npm run seed`.
 
 ### Opção B: Produção via Vercel

@@ -26,18 +26,20 @@ services:
     ports:
       - "3000:3000"
     volumes:
-      - ./storage/uploads:/app/storage/uploads
+      - capture_storage:/app/storage
     environment:
       NODE_ENV: production
       PORT: "3000"
       HOSTNAME: "0.0.0.0"
+      STORAGE_MODE: ${STORAGE_MODE:-local}
       AUTH_TRUST_HOST: "true"
       AUTH_SECRET: ${AUTH_SECRET:-cattle-capture-super-secret-jwt-key-2026-docker}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@cattlecapture.com}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
       ADMIN_NAME: ${ADMIN_NAME:-Administrador CattleCapture}
-      DATA_POSTGRES_PRISMA_URL: ${DATA_POSTGRES_PRISMA_URL:-postgresql://postgres:postgres@postgres:5432/cattle_capture?schema=public}
-      DATA_POSTGRES_URL_NON_POOLING: ${DATA_POSTGRES_URL_NON_POOLING:-postgresql://postgres:postgres@postgres:5432/cattle_capture?schema=public}
+      # Usa o serviço `postgres` do Docker automaticamente (mesmo que .env local use localhost)
+      DATA_POSTGRES_PRISMA_URL: ${DOCKER_DATABASE_URL:-postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-cattle_capture}?schema=public}
+      DATA_POSTGRES_URL_NON_POOLING: ${DOCKER_DATABASE_URL:-postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-cattle_capture}?schema=public}
       BLOB_STORE_ID: ${BLOB_STORE_ID:-}
       BLOB_READ_WRITE_TOKEN: ${BLOB_READ_WRITE_TOKEN:-}
     depends_on:
@@ -47,3 +49,4 @@ services:
 
 volumes:
   postgres_data:
+  capture_storage:
