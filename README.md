@@ -1,129 +1,243 @@
 # CattleCapture — Plataforma de Captura e Curadoria de Dataset Bovino
 
-> **Importante — Diferença entre CattleCapture e CattleVision**
->
-> O ecossistema possui dois sistemas que compartilham a mesma interface (**Agro Precisão**), fluxo de manejo, prontuário sanitário, modo offline e **IA de identificação/enquadramento anatômico**, mas têm **objetivos distintos**:
+> **Diferença entre CattleCapture e CattleVision**
 >
 > | Recurso | **CattleCapture** (`cattle-capture`) | **CattleVision** (`cattle-vision-frontend` + `cattle-vision-backend`) |
 > |---|---|---|
 > | **Finalidade principal** | **Captura padronizada e curadoria do dataset zootécnico** | **Avaliação zootécnica completa com escore corporal (ICS)** |
 > | **IA de Identificação / Enquadramento (`identifier.onnx` + guardas)** | **Sim** (Edge ONNX no navegador + validação no servidor) | **Sim** (Edge ONNX no navegador + validação no servidor) |
-> | **IA de Avaliação de ICS (`YOLO26m` / Escala 1,0–5,0)** | **Não possui** (intencionalmente removida) | **Sim** (motor `YOLO26m` + fila persistente `IcsJob`) |
+> | **IA de Avaliação de ICS (`YOLO26m` / Escala 1,0–5,0)** | **Não possui** (intencionalmente removida) | **Sim** (motor `ics_yolo26m.onnx` + fila persistente `IcsJob`) |
 > | **Prontuário, Saúde, GPS, Guarda Compartilhada, BLE RFID & Offline PWA** | **Sim** | **Sim** |
 > | **Arquitetura** | Monólito Next.js App Router + NextAuth v5 + Prisma (PostgreSQL) | Frontend Next.js + Backend NestJS + PostgreSQL + ONNX |
 
 ---
 
-## Stack Tecnológica
+## 1. Descrição Geral do Sistema
 
-- **Framework**: Next.js 16 (App Router, build `--webpack`) + React 19 + TypeScript 5 + Tailwind CSS 4
-- **Autenticação**: NextAuth v5 (`next-auth` Credentials + JWT)
-- **Banco de Dados**: PostgreSQL 16 com Prisma ORM v5 (`prisma/schema.prisma`)
-- **Visão Computacional**: `onnxruntime-web` (client-side em `/public/models/*.onnx`) e `onnxruntime-node` + `sharp` (server-side em `identifier.onnx` + `models/*.onnx`)
-- **Armazenamento & Exportação**: Vercel Blob (`@vercel/blob`) com fallback Data URI no PostgreSQL + `adm-zip`
+### Objetivo do Software
+Atuar como ferramenta dedicada exclusivamente à **coleta padronizada em campo e curadoria de datasets fotográficos de bovinos**, garantindo enquadramento anatômico válido da garupa e exportação organizada dos dados (`ZIP` com imagens, `metadata.csv` e `manifest.json`) para futuro treinamento/especialização de modelos de ICS.
+
+### Principais Funcionalidades
+- **Captura Guiada & Edge AI (`onnxruntime-web` + `onnxruntime-node`)**:
+  - `identifier.onnx` (`9,64 MiB`, `512×512`): **Treinado pela equipe (YOLOv8 customizado)** — detecta a garupa bovina em tempo real (`300 ms`) no navegador e recalibra no servidor com segunda passada central (`68%`).
+  - `yolo11n.onnx` (`10,22 MiB`, `640×640`): **Pré-treinado oficial Ultralytics YOLO11n (COCO 80 classes)** — guarda semântico de bovino vs pessoas/objetos.
+  - `version-RFB-320.onnx` (`1,21 MiB`, `320×240`): **Pré-treinado externo open-source (UltraFace / RFB-320)** — bloqueia rostos humanos/selfies na frente da câmera.
+  - *(Nota: não possui modelo ou módulo de cálculo de ICS.)*
+- **Leitor RFID BLE**: Integração Web Bluetooth com firmware ESP32 (`CattleVision-RFID`) para identificação e vinculação rápida do brinco.
+- **Prontuário Zootécnico Completo**: Biometria, histórico de vacinas, doenças, localizações GPS/piquetes, observações, guarda compartilhada e transferência de posse.
+- **PWA Offline-First**: IndexedDB (`idb`) + fila de sincronização automática offline (`SyncManager`).
+- **Painel Administrativo & Exportação**: Gestão de usuários (`USER`/`ADMIN`), recalibração em lote e geração de pacote ZIP do dataset.
+
+### Arquitetura Geral
+Aplicação **monolítica full-stack** em **Next.js 16 (App Router)** unindo interface React, NextAuth v5, Route Handlers de API (`/api/*`), inferência ONNX (`onnxruntime-web` no cliente e `onnxruntime-node` no servidor) e persistência PostgreSQL via Prisma ORM.
+
+### Diagrama de Arquitetura
+
+```mermaid
+flowchart LR
+  USER["Operador / Navegador PWA"] --> UI["Páginas Next.js App Router<br/>(/dashboard, /camera, /animal/[id], /admin)"]
+  UI --> EDGE["Edge AI no Navegador<br/>onnxruntime-web (identifier, yolo11n, RFB-320)"]
+  UI --> BLE["Web Bluetooth<br/>(ESP32 CattleVision-RFID)"]
+  UI --> IDB["IndexedDB + SyncManager<br/>(Fila Offline)"]
+  UI --> API["Route Handlers Next.js (/api/*)<br/>+ NextAuth v5"]
+  API --> NODE_AI["onnxruntime-node + sharp<br/>(Validação e Redimensionamento)"]
+  API --> BLOB["Vercel Blob<br/>(ou Data URI no Banco)"]
+  API --> DB[("PostgreSQL 16<br/>Prisma ORM")]
+```
 
 ---
 
-## Configuração das Variáveis de Ambiente (`.env`)
+## 2. Ambiente de Desenvolvimento
 
-Baseie-se no arquivo [`.env.example`](.env.example):
-
-> **Atenção:** Utilize sempre um **banco PostgreSQL separado** do CattleVision para evitar conflitos de schema/migrações entre os dois sistemas.
-
-| Variável | Obrigatória | Padrão / Exemplo | Descrição |
-|---|---|---|---|
-| `DATA_POSTGRES_PRISMA_URL` | **Sim** | `postgresql://...?schema=public` | String de conexão PostgreSQL principal (com pooler em cloud) |
-| `DATA_POSTGRES_URL_NON_POOLING` | **Sim** | `postgresql://...?schema=public` | Conexão PostgreSQL direta (sem pooler) para migrações Prisma |
-| `AUTH_SECRET` | **Sim** | string hex/aleatória >= 32 chars | Chave secreta usada pelo NextAuth v5 para assinar sessões JWT |
-| `AUTH_TRUST_HOST` | **Sim** | `true` | Obrigatório atrás de Docker, reverse proxy ou Vercel para aceitar o cabeçalho `Host` |
-| `ADMIN_EMAIL` | **Sim** | `admin@cattlecapture.com` | E-mail do administrador padrão (auto-provisionado no primeiro login ou `seed`) |
-| `ADMIN_PASSWORD` | **Sim** | senha forte em prod | Senha do administrador padrão |
-| `ADMIN_NAME` | Não | `Administrador CattleCapture` | Nome exibido do usuário administrador |
-| `BLOB_STORE_ID` | Não | `store_...` | ID da store do Vercel Blob (se habilitado) |
-| `BLOB_READ_WRITE_TOKEN` | Recomendada | token Vercel Blob | Quando presente, salva fotos no Vercel Blob; quando vazio, usa fallback Data URI no PostgreSQL |
+- **Sistema Operacional:** Windows (desenvolvimento local) e Linux Debian `node:22-slim` / Vercel (produção).
+- **Compiladores / Runtimes:** Node.js `v22.12.0` (`npm 11.2.0`), TypeScript `^5`, Next.js `16.3.6` (build `--webpack`).
+- **Ferramentas Adicionais:** Visual Studio Code, Git, Docker / Docker Compose (`postgres:16-alpine`), Vercel CLI.
 
 ---
 
-## Desenvolvimento Local
+## 3. Dependências
+
+Extraídas de [`package.json`](package.json):
+
+- **Framework e Autenticação:** `next` `16.3.6`, `react` `19.2.8`, `react-dom` `19.2.8`, `next-auth` `^5.0.0-beta.32`, `bcryptjs` `^3.0.3`
+- **ORM e Banco de Dados:** `prisma` `^5.22.0`, `@prisma/client` `^5.22.0`
+- **Visão Computacional, Mídia e Exportação:** `onnxruntime-web` `^1.31.1`, `onnxruntime-node` `^1.30.0`, `sharp` `^0.35.5`, `@vercel/blob` `^2.8.0`, `adm-zip` `^0.6.1`
+- **UI, Offline e Telemetria:** `idb` `^8.0.3`, `lucide-react` `^1.48.0`, `@vercel/analytics` `^2.0.1`
+- **Desenvolvimento (`devDependencies`):** `tailwindcss` `^4`, `@tailwindcss/postcss` `^4`, `eslint` `^9`, `eslint-config-next` `16.3.6`, `typescript` `^5`, `@types/node` `^20`, `@types/react` `^19`, `@types/react-dom` `^19`, `@types/bcryptjs` `^2.4.6`
+
+---
+
+## 4. Instalação e Configuração das Variáveis de Ambiente
+
+### Pré-requisitos
+- Node.js `20+` (recomendado `22+`), `npm` e um banco PostgreSQL `16+` **dedicado e separado** do CattleVision.
+
+### Passo a Passo de Instalação
 
 ```bash
 cd cattle-capture
-cp .env.example .env       # Configure banco PostgreSQL dedicado + AUTH_SECRET + ADMIN_*
 npm install
-npx prisma generate
-npx prisma migrate deploy
-npm run seed
-npm run dev                # Inicia HTTPS local (scripts/prepare-dev.mjs + Next dev)
+cp .env.example .env       # No PowerShell: Copy-Item .env.example .env
 ```
 
-Para validar tipos e build localmente:
-```bash
-npx tsc --noEmit
-npm run build
-```
+### Variáveis de Ambiente (`.env`)
+
+Baseado em [`.env.example`](.env.example):
+
+| Variável | Obrigatória | Padrão / Exemplo | Descrição |
+|---|---|---|---|
+| `DATA_POSTGRES_PRISMA_URL` | **Sim** | `postgresql://...?schema=public` | String de conexão PostgreSQL principal (com pooler em produção) |
+| `DATA_POSTGRES_URL_NON_POOLING` | **Sim** | `postgresql://...?schema=public` | Conexão PostgreSQL direta para `prisma migrate deploy` |
+| `AUTH_SECRET` | **Sim** | string hex/aleatória >= 32 chars | Chave secreta usada pelo NextAuth v5 para assinar sessões JWT |
+| `AUTH_TRUST_HOST` | **Sim** | `true` | Obrigatório atrás de Docker, proxy reverso ou Vercel |
+| `ADMIN_EMAIL` | **Sim** | `admin@cattlecapture.com` | E-mail do administrador padrão |
+| `ADMIN_PASSWORD` | **Sim** | senha forte em produção | Senha do administrador padrão |
+| `ADMIN_NAME` | Não | `Administrador CattleCapture` | Nome exibido do usuário administrador |
+| `BLOB_STORE_ID` | Não | `store_...` | ID da Vercel Blob Store |
+| `BLOB_READ_WRITE_TOKEN` | Recomendada | token Vercel Blob | Salva fotos no Vercel Blob (quando vazio, usa fallback em Data URI no PostgreSQL) |
 
 ---
 
-## Colocando em Produção — Docker
+## 5. Configuração Local e Banco de Dados
 
-> O `.dockerignore` permite todos os arquivos `.onnx` (`identifier.onnx`, `models/*.onnx` e `public/models/*.onnx`) na imagem, e o `docker-compose.yml` já inclui um serviço dedicado de `postgres:16-alpine` com `healthcheck`.
+```bash
+cd cattle-capture
+npx prisma generate
+npx prisma migrate deploy     # Aplica migrações versionadas em prisma/migrations/
+npm run seed                  # Provisiona administrador padrão
+npm run dev                   # Inicia Next.js dev HTTPS local
+```
 
-1. **Ajuste as variáveis em produção** criando um arquivo `.env` na pasta `cattle-capture` (ou exportando no shell):
-   ```env
-   AUTH_SECRET=sua-chave-secreta-forte-aqui
-   ADMIN_EMAIL=admin@seudominio.com
-   ADMIN_PASSWORD=sua-senha-forte
-   POSTGRES_USER=postgres
-   POSTGRES_PASSWORD=senha-banco-forte
-   POSTGRES_DB=cattle_capture
-   BLOB_READ_WRITE_TOKEN=
-   ```
+*(Nota: em `package.json`, `predev` executa `scripts/prepare-dev.mjs`, `prisma generate` e `scripts/build-db.mjs` com `prisma migrate deploy` de forma aditiva.)*
 
-2. **Construa e suba os containers (`web` + `postgres`):**
+---
+
+## 6. Colocando em Produção
+
+### Opção A: Produção via Docker
+
+> O [`.dockerignore`](.dockerignore) libera todos os modelos `.onnx`, e o [`docker-compose.yml`](docker-compose.yml) sobe `web` (`3000`) + `postgres:16-alpine` (`5433` no host) com `healthcheck`.
+
+1. Crie um `.env` na pasta `cattle-capture` definindo `AUTH_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` e (opcionalmente) `BLOB_READ_WRITE_TOKEN`.
+2. Construa e inicie os containers:
    ```bash
    cd cattle-capture
    docker compose up -d --build
    ```
-   - O container `cattle-capture-web` aguarda o PostgreSQL ficar saudável (`service_healthy`), executa `npx prisma migrate deploy` automaticamente e inicia na porta `3000` (`HOSTNAME=0.0.0.0`).
-   - O PostgreSQL fica mapeado em `5433` no host (`postgres:5432` na rede Docker) para não colidir com outro PostgreSQL na porta `5432`.
+   O container executa `npx prisma migrate deploy && npm run start` escutando em `0.0.0.0:3000`.
+3. Opcionalmente execute o seed: `docker exec -it cattle-capture-web npm run seed`.
 
-3. **Execute o seed inicial (opcional, já que o login admin faz upsert automático):**
-   ```bash
-   docker exec -it cattle-capture-web npm run seed
-   ```
+### Opção B: Produção via Vercel
 
-4. **Acesse:** `http://IP_DO_SERVIDOR:3000` (ou configure Nginx/Caddy com HTTPS apontando para `localhost:3000` — Web Bluetooth e câmera exigem HTTPS fora de `localhost`).
+> O `scripts/build-db.mjs` pula migrações automáticas durante o build na Vercel (`VERCEL=1`); portanto, aplique as migrações antes do deploy.
 
----
-
-## Colocando em Produção — Vercel
-
-> Atenção ao `scripts/build-db.mjs`: durante build na Vercel (`VERCEL=1`), migrações automáticas são puladas por segurança; portanto, aplique `prisma migrate deploy` manualmente antes do deploy.
-
-1. **Crie um banco PostgreSQL exclusivo** para o CattleCapture (ex.: Neon / Supabase / Vercel Postgres) e opcionalmente uma store no **Vercel Blob**.
-
-2. **Aplique o schema e o seed no banco de produção a partir da sua máquina:**
+1. Crie um banco PostgreSQL dedicado (Neon / Supabase / Vercel Postgres) e opcionalmente uma store **Vercel Blob**.
+2. Aplique schema e seed no banco de produção a partir da sua máquina:
    ```bash
    cd cattle-capture
-   # Com DATA_POSTGRES_PRISMA_URL e DATA_POSTGRES_URL_NON_POOLING apontando para o banco de produção:
    npx prisma migrate deploy
    npm run seed
    ```
-
-3. **Configure as Environment Variables no projeto da Vercel (`cattle-capture`):**
-   - `DATA_POSTGRES_PRISMA_URL`
-   - `DATA_POSTGRES_URL_NON_POOLING`
-   - `AUTH_SECRET`
-   - `AUTH_TRUST_HOST` = `true`
-   - `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME`
-   - `BLOB_READ_WRITE_TOKEN` e `BLOB_STORE_ID` *(opcionais)*
-
-4. **Build Command na Vercel:**
-   - Padrão do `package.json`: `npm run build` (`prisma generate` + `next build --webpack`; o `next.config.ts` já inclui `outputFileTracingIncludes` para empacotar `identifier.onnx` e `models/*.onnx` nas rotas de API).
-
-5. **Publicação manual controlada:**
+3. Configure todas as Environment Variables no painel da Vercel (`DATA_POSTGRES_PRISMA_URL`, `DATA_POSTGRES_URL_NON_POOLING`, `AUTH_SECRET`, `AUTH_TRUST_HOST=true`, `ADMIN_*` e `BLOB_*` opcionais).
+4. Publique manualmente quando desejado (`npm run build` já inclui os `.onnx` via `outputFileTracingIncludes` no [`next.config.ts`](next.config.ts)):
    ```bash
-   cd cattle-capture
-   npx vercel link         # apenas na primeira vez
+   npx vercel link         # primeira vez
    npx vercel --prod
    ```
+
+---
+
+## 7. Estrutura do Código
+
+```text
+cattle-capture/
+├── identifier.onnx             # Modelo YOLO de enquadramento usado no servidor
+├── models/                     # Modelos auxiliares server-side (yolo11n.onnx, version-RFB-320.onnx)
+├── public/                     # Modelos Edge ONNX (/models/*.onnx), WASM (/ort/*) e Service Worker
+├── prisma/                     # schema.prisma (PostgreSQL), migrations/ e seed.ts
+├── scripts/                    # prepare-dev.mjs e build-db.mjs
+└── src/
+    ├── proxy.ts                # Proteção de rotas NextAuth
+    ├── app/
+    │   ├── api/                # Route Handlers (auth, animals, photos, admin, health)
+    │   ├── dashboard/          # Painel de animais coletados
+    │   ├── identify/           # Busca e leitura BLE RFID
+    │   ├── camera/             # Captura guiada com Edge AI
+    │   ├── animal/[id]/        # Prontuário completo, saúde, GPS e custódia
+    │   ├── admin/              # Curadoria e exportação ZIP do dataset
+    │   └── SyncManager.tsx     # Sincronização da fila offline
+    ├── components/             # AppShell, PhotoGrid, PhotoLightbox, AnimalHealthTabs, FarmLocationFields
+    └── lib/                    # ai.ts, auth.ts, bluetooth-rfid.ts, local-onnx.ts, prisma.ts, storage.ts, sync.ts
+```
+
+---
+
+## 8. Interface e Fluxo de Navegação
+
+```mermaid
+flowchart LR
+  A["/ (Landing)"] --> B["/login ou /register"]
+  B --> C["/dashboard (Lote Coletado)"]
+  C --> D["/identify (BLE RFID / Busca)"]
+  D --> E["/animal/new (Cadastro)"]
+  D --> F["/animal/[id] (Prontuário & Fotos)"]
+  E --> F
+  C --> G["/camera (Captura Guiada)"]
+  G --> F
+  C --> H["/admin (Exportação ZIP do Dataset)"]
+  C --> I["/profile (Perfil)"]
+```
+
+Principais telas implementadas: `/login` e `/register`, `/dashboard` (lote de capturas), `/identify` (leitura RFID BLE e busca por brinco), `/camera` (retícula anatômica com validação Edge ONNX), `/animal/[id]` (prontuário completo, galeria, saúde, GPS e custódia) e `/admin` (curadoria e exportação ZIP com `metadata.csv` e `manifest.json`).
+
+---
+
+## 9. APIs
+
+Route Handlers consolidados em `src/app/api/` (autenticados via sessão NextAuth v5):
+
+| Método | URL | Descrição |
+|---|---|---|
+| `GET` | `/api/health` | Status da aplicação (`mode: "dataset-capture"`) |
+| `POST` / `GET` | `/api/auth/[...nextauth]` · `/api/auth/register` · `/api/auth/me` | Login NextAuth, cadastro e perfil |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/api/animals` · `/api/animals/:id` · `rfid-scan` · `collaborators` · `vaccines` · `diseases` · `locations` · `observations` | CRUD de animais, RFID, custódia e prontuário |
+| `GET` / `POST` / `DELETE` | `/api/photos/:id` · `/api/photos/score` (`/api/ai/score`) · `/api/photos/upload` (`/api/upload`) · `recalibrate` | Upload, score de enquadramento, entrega WebP e recalibração |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/api/admin/stats` · `animals` · `users` · `recalibrate` · `export` (`/api/export`) | Gestão administrativa e exportação ZIP (`metadata.csv` + `manifest.json` + fotos) |
+
+**Exemplo de Requisição e Resposta (`GET /api/health`):**
+
+Requisição:
+```http
+GET /api/health
+```
+
+Resposta (`200 OK`):
+```json
+{
+  "status": "ok",
+  "service": "cattle-capture",
+  "mode": "dataset-capture",
+  "timestamp": "2026-12-02T00:00:00.000Z"
+}
+```
+
+---
+
+## 10. Testes e Verificação
+
+Não há suíte de testes unitários automatizados configurada em `src/`. A validação é realizada por checagem estática TypeScript, lint e build de produção:
+
+```bash
+npx tsc --noEmit     # Checagem estática de tipos
+npm run lint         # Análise ESLint
+npm run build        # prepare-dev + prisma generate + build-db + next build --webpack
+```
+
+---
+
+## Melhorias para a Próxima Equipe (Roadmap / Handoff)
+
+1. **Utilizar este sistema de coleta desenvolvido (`CattleCapture`) para gerar um dataset próprio:** Coletar capturas padronizadas em campo com guarda de enquadramento (`identifier.onnx`), metadados zootécnicos e exportação em ZIP/CSV.
+2. **Consultar especialista para realizar anotações do dataset:** Contar com médico-veterinário ou zootecnista para auditar e atribuir os rótulos de Índice de Condição Corporal (ICS `1,0–5,0`) nas imagens exportadas.
+3. **Separar a IA de ICS do backend principal (se necessário):** No ecossistema **CattleVision**, avaliar a separação do serviço de inferência ICS para um worker/microserviço independente conforme demanda de memória e escala.
+4. **Adicionar a nova IA de ICS gerada com o dataset próprio no sistema:** Treinar o modelo de ICS com o dataset próprio anotado e incorporá-lo ao **CattleVision** mantendo o **CattleCapture** focado em coleta contínua.
