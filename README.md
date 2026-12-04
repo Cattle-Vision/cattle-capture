@@ -120,7 +120,23 @@ npm run dev                   # Inicia Next.js dev HTTPS local
 
 > O [`.dockerignore`](.dockerignore) libera todos os modelos `.onnx`, e o [`docker-compose.yml`](docker-compose.yml) sobe `web` (`3000`) + `postgres:16-alpine` (`5433` no host) usando **volumes gerenciados pelo Docker** para o banco (`postgres_data`) e para as imagens enviadas (`capture_storage:/app/storage` com `STORAGE_MODE=local`). Mesmo que o `.env` local possua `localhost:5432` para dev, o Compose conecta automaticamente no container `@postgres:5432` (a menos que `DOCKER_DATABASE_URL` seja definida).
 
-1. Crie um `.env` na pasta `cattle-capture` definindo `AUTH_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` e mantendo `STORAGE_MODE=local`.
+1. Crie o `.env` (`cp .env.example .env` ou `Copy-Item .env.example .env` no PowerShell) com as variáveis para o Docker:
+   ```env
+   AUTH_SECRET="sua-chave-secreta-jwt-com-32-ou-mais-caracteres"
+   AUTH_TRUST_HOST="true"
+   ADMIN_EMAIL="admin@cattlecapture.com"
+   ADMIN_PASSWORD="sua-senha-admin-forte"
+   ADMIN_NAME="Administrador CattleCapture"
+
+   POSTGRES_USER="postgres"
+   POSTGRES_PASSWORD="sua-senha-postgres"
+   POSTGRES_DB="cattle_capture"
+
+   STORAGE_MODE="local"
+   BLOB_STORE_ID=""
+   BLOB_READ_WRITE_TOKEN=""
+   ```
+   *(Não é necessário alterar `DATA_POSTGRES_PRISMA_URL` para rodar no Docker — o Compose já aponta automaticamente para `@postgres:5432` usando `POSTGRES_*`.)*
 2. Construa e inicie os containers:
    ```bash
    cd cattle-capture
@@ -128,6 +144,10 @@ npm run dev                   # Inicia Next.js dev HTTPS local
    ```
    O container aguarda o `postgres` saudável, executa `npx prisma migrate deploy && npm run start` e escuta em `0.0.0.0:3000`.
 3. Opcionalmente execute o seed: `docker exec -it cattle-capture-web npm run seed`.
+4. **URLs de acesso e banco (Docker):**
+   - Aplicação Web / PWA: `http://localhost:3000` (fora de `localhost`, câmera e Web Bluetooth BLE exigem **HTTPS** via proxy reverso ou Vercel).
+   - Healthcheck: `http://localhost:3000/api/health`
+   - PostgreSQL interno do Docker: `postgres:5432` (exposto no host em `localhost:5433` para não conflitar com `5432`).
 
 ### Opção B: Produção via Vercel
 
